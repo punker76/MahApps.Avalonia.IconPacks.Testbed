@@ -10,7 +10,6 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using MahApps.IconPacksBrowser.Avalonia.Controls.Utils;
 using Avalonia.Layout;
-using Avalonia.Threading;
 using Avalonia.VisualTree;
 
 namespace MahApps.IconPacksBrowser.Avalonia.Controls
@@ -23,7 +22,7 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
         /// <summary>
         /// Gets an empty size
         /// </summary>
-        private static readonly Size EmptySize = new Size(0, 0);
+        private static readonly Size _EmptySize = new Size(0, 0);
 
         static VirtualizingWrapPanel()
         {
@@ -44,7 +43,7 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
                 new StyledPropertyMetadata<Orientation>(Orientation.Horizontal));
 
         public static readonly StyledProperty<Size> ItemSizeProperty =
-            AvaloniaProperty.Register<VirtualizingWrapPanel, Size>(nameof(ItemSize), EmptySize);
+            AvaloniaProperty.Register<VirtualizingWrapPanel, Size>(nameof(ItemSize), _EmptySize);
 
         public static readonly StyledProperty<bool> AllowDifferentSizedItemsProperty =
             AvaloniaProperty.Register<VirtualizingWrapPanel, bool>(nameof(AllowDifferentSizedItems));
@@ -61,7 +60,14 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
         public static readonly StyledProperty<bool> IsGridLayoutEnabledProperty =
             AvaloniaProperty.Register<VirtualizingWrapPanel, bool>(nameof(IsGridLayoutEnabled), true);
 
-        private static readonly AttachedProperty<object?> RecycleKeyProperty =
+        /// <summary>
+        /// Gets or sets the number of additional rows to cache above and below the viewport.
+        /// Increasing this can reduce layout recalculations while scrolling at the cost of extra realized work.
+        /// </summary>
+        public static readonly StyledProperty<int> CacheRowsProperty =
+            AvaloniaProperty.Register<VirtualizingWrapPanel, int>(nameof(CacheRows), 2);
+
+        private static readonly AttachedProperty<object?> _RecycleKeyProperty =
             AvaloniaProperty.RegisterAttached<VirtualizingStackPanel, Control, object?>("RecycleKey");
 
         // ReSharper disable once InconsistentNaming
@@ -79,9 +85,42 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
         private Rect _viewport;
         private Dictionary<object, Stack<Control>>? _recyclePool;
         private Control? _focusedElement;
+        
+        // Row caching to reduce calculations when scrolling with differently sized items
+        // We cache a small window of rows (start index, y-offset, height, count) discovered during realization
+        private sealed class RowInfo
+        {
+            public int StartIndex;
+            public double Y;
+            public double Height;
+            public int Count;
+        }
+
+        private readonly List<RowInfo> _rowCache = new();
+        private const int RowCacheCapacity = 256; // "some rows" to improve performance without excessive memory
+        private double _lastViewportWidth;
         private int _focusedIndex = -1;
-        private Control? _realizingElement;
-        private int _realizingIndex = -1;
+
+        private void ClearRowCache()
+        {
+            _rowCache.Clear();
+        }
+
+        private void AddRowCacheEntry(int startIndex, double y, double height, int count)
+        {
+            if (count <= 0)
+                return;
+
+            // Append in increasing Y order
+            _rowCache.Add(new RowInfo { StartIndex = startIndex, Y = y, Height = height, Count = count });
+
+            // Trim from start if exceeding capacity (keep most recent rows)
+            if (_rowCache.Count > RowCacheCapacity)
+            {
+                var remove = _rowCache.Count - RowCacheCapacity;
+                _rowCache.RemoveRange(0, remove);
+            }
+        }
 
         public VirtualizingWrapPanel()
         {
@@ -102,8 +141,8 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
         }
 
         /// <summary>
-        /// Gets or sets a value that specifies the size of the items. The default value is <see cref="EmptySize"/>.
-        /// If the value is <see cref="EmptySize"/> the item size is determined by measuring the first realized item.
+        /// Gets or sets a value that specifies the size of the items. The default value is <see cref="_EmptySize"/>.
+        /// If the value is <see cref="_EmptySize"/> the item size is determined by measuring the first realized item.
         /// </summary>
         public Size ItemSize
         {
@@ -170,6 +209,15 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
         }
 
         /// <summary>
+        /// Number of rows to keep cached above and below the visible viewport.
+        /// </summary>
+        public int CacheRows
+        {
+            get => GetValue(CacheRowsProperty);
+            set => SetValue(CacheRowsProperty, value);
+        }
+
+        /// <summary>
         /// Gets the index of the first realized element, or -1 if no elements are realized.
         /// </summary>
         public int FirstRealizedIndex => _realizedElements?.FirstIndex ?? -1;
@@ -182,7 +230,7 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
         /// <summary>
         /// The fallback size in case size calculation went wrong
         /// </summary>
-        private static readonly Size FallbackItemSize = new Size(48, 48);
+        private static readonly Size _FallbackItemSize = new Size(48, 48);
 
         private Size? _sizeOfFirstItem;
 
@@ -269,24 +317,38 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
                 double x = _startItemOffsetX; // + GetX(_viewport.TopLeft);
                 double y = _startItemOffsetY; // - GetY(_viewport.TopLeft);
                 double rowHeight = 0;
-                var rowChilds = new List<Control>();
-                var childSizes = new List<Size>();
+                double maxRowHeight;
+                var finalWidth = GetWidth(finalSize);
+                var items = Items;
+
+                // Pre-allocate with estimated capacity to reduce reallocations
+                var estimatedItemsPerRow = Math.Max(1, (_endItemIndex - _startItemIndex + 1) / 10);
+                var rowChilds = new List<Control>(estimatedItemsPerRow);
+                var childSizes = new List<Size>(estimatedItemsPerRow);
 
                 for (int i = _startItemIndex; i <= _endItemIndex; i++)
                 {
-                    var item = Items[i];
+                    var item = items[i];
                     var child = _realizedElements.GetElement(i);
 
                     Size? upfrontKnownItemSize = GetUpfrontKnownItemSize(item);
 
                     Size childSize = upfrontKnownItemSize ??
-                                     _realizedElements.GetElementSize(child) ?? FallbackItemSize;
+                                     _realizedElements.GetElementSize(child) ?? _FallbackItemSize;
 
-                    if (rowChilds.Count > 0 && x + GetWidth(childSize) > GetWidth(finalSize))
+                    if (rowChilds.Count > 0 && x + GetWidth(childSize) > finalWidth)
                     {
-                        ArrangeRow(GetWidth(finalSize), rowChilds, childSizes, y);
+                        ArrangeRow(finalWidth, rowChilds, childSizes, y);
                         x = 0;
-                        y += childSizes.Max(x1 => GetHeight(x1));
+                        // Calculate max height directly instead of using LINQ
+                        maxRowHeight = 0;
+                        for (int j = 0; j < childSizes.Count; j++)
+                        {
+                            var height = GetHeight(childSizes[j]);
+                            if (height > maxRowHeight)
+                                maxRowHeight = height;
+                        }
+                        y += maxRowHeight;
                         rowHeight = 0;
                         rowChilds.Clear();
                         childSizes.Clear();
@@ -303,9 +365,9 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
                     }
                 }
 
-                if (rowChilds.Any())
+                if (rowChilds.Count > 0)
                 {
-                    ArrangeRow(GetWidth(finalSize), rowChilds, childSizes, y);
+                    ArrangeRow(finalWidth, rowChilds, childSizes, y);
                 }
 
                 // Ensure that the focused element is in the correct position.
@@ -367,6 +429,7 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
         /// <inheritdoc />
         protected override void OnItemsChanged(IReadOnlyList<object?> items, NotifyCollectionChangedEventArgs e)
         {
+            ClearRowCache();
             InvalidateMeasure();
 
             if (_realizedElements is null)
@@ -486,11 +549,9 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
                 return _scrollToElement;
             if (_focusedIndex == index)
                 return _focusedElement;
-            if (index == _realizingIndex)
-                return _realizingElement;
             if (GetRealizedElement(index) is { } realized)
                 return realized;
-            if (Items[index] is Control c && c.GetValue(RecycleKeyProperty) == s_itemIsItsOwnContainer)
+            if (Items[index] is Control c && c.GetValue(_RecycleKeyProperty) == s_itemIsItsOwnContainer)
                 return c;
             return null;
         }
@@ -502,8 +563,6 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
                 return _scrollToIndex;
             if (container == _focusedElement)
                 return _focusedIndex;
-            if (container == _realizingElement)
-                return _realizingIndex;
             return _realizedElements?.GetIndex(container) ?? -1;
         }
 
@@ -595,7 +654,7 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
         /// <returns>the desired size</returns>
         private Size CalculateDesiredSize(Orientation orientation, int itemCount)
         {
-            if (itemCount == 0) return EmptySize;
+            if (itemCount == 0) return _EmptySize;
 
             var avarageItemSize = GetAverageItemSize();
 
@@ -604,7 +663,7 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
             var itemWidth = GetWidth(avarageItemSize);
             var itemHeight = GetHeight(avarageItemSize);
 
-            if (itemWidth == 0 || itemHeight == 0) return EmptySize;
+            if (itemWidth == 0 || itemHeight == 0) return _EmptySize;
 
             var itemsPerRow = Math.Max(Math.Floor(viewportWidth / itemWidth), 1);
 
@@ -613,12 +672,14 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
             {
                 double x = 0;
                 double rowHeight = 0;
+                var items = Items;
+                var count = items.Count;
 
-                foreach (var item in Items)
+                for (int i = 0; i < count; i++)
                 {
-                    Size itemSize = GetAssumedItemSize(item);
+                    Size itemSize = GetAssumedItemSize(items[i]);
 
-                    if (x + GetWidth(itemSize) > GetWidth(_viewport.Size) && x != 0)
+                    if (x + GetWidth(itemSize) > viewportWidth && x != 0)
                     {
                         x = 0;
                         sizeU += rowHeight;
@@ -673,18 +734,21 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
             if (change.Property == OrientationProperty)
             {
                 ScrollIntoView(0);
+                ClearRowCache();
                 InvalidateMeasure();
                 InvalidateArrange();
             }
 
             if (change.Property == AllowDifferentSizedItemsProperty || change.Property == ItemSizeProperty ||
-                change.Property == IsGridLayoutEnabledProperty || change.Property == StretchItemsProperty)
+                change.Property == IsGridLayoutEnabledProperty || change.Property == StretchItemsProperty ||
+                change.Property == CacheRowsProperty)
             {
                 foreach (var child in Children)
                 {
                     child.InvalidateMeasure();
                 }
 
+                ClearRowCache();
                 InvalidateMeasure();
                 InvalidateArrange();
             }
@@ -710,13 +774,13 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
         /// <returns>the estimated avarage Size</returns>
         private Size GetAverageItemSize()
         {
-            if (!ItemSize.NearlyEquals(EmptySize))
+            if (!ItemSize.NearlyEquals(_EmptySize))
             {
                 return ItemSize;
             }
             else if (!AllowDifferentSizedItems)
             {
-                return _sizeOfFirstItem ?? FallbackItemSize;
+                return _sizeOfFirstItem ?? _FallbackItemSize;
             }
             else
             {
@@ -799,6 +863,41 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
 
             int itemIndex = 0;
 
+            // Use cached rows if available to quickly resolve the starting row
+            if (_rowCache.Count > 0)
+            {
+                int lo = 0, hi = _rowCache.Count - 1, found = -1;
+                while (lo <= hi)
+                {
+                    int mid = (lo + hi) >> 1;
+                    var r = _rowCache[mid];
+                    if (startOffsetY < r.Y)
+                    {
+                        hi = mid - 1;
+                    }
+                    else if (startOffsetY >= r.Y + r.Height)
+                    {
+                        lo = mid + 1;
+                    }
+                    else
+                    {
+                        found = mid;
+                        break;
+                    }
+                }
+
+                if (found >= 0)
+                {
+                    // Move up by CacheRows if we have cached rows above
+                    var targetIndex = Math.Max(0, found - Math.Max(0, CacheRows));
+                    var r = _rowCache[targetIndex];
+                    _startItemIndex = r.StartIndex;
+                    _startItemOffsetX = 0;
+                    _startItemOffsetY = r.Y;
+                    return;
+                }
+            }
+
             if (!AllowDifferentSizedItems && Items.Count > 0)
             {
                 var itemWidth = GetWidth(GetAssumedItemSize(Items[0]));
@@ -862,6 +961,11 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
                 return;
             }
 
+            // Rebuild the row cache for the currently realized window only.
+            // This keeps the cache ordered by Y and prevents stale/duplicated rows
+            // that could confuse the binary search when resolving the start index.
+            _rowCache.Clear();
+
             int newEndItemIndex = Items.Count - 1;
             bool endItemIndexFound = false;
 
@@ -870,6 +974,10 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
             double x = _startItemOffsetX;
             double y = _startItemOffsetY;
             double rowHeight = 0;
+            int currentRowStartIndex = _startItemIndex;
+            int currentRowCount = 0;
+            bool endRowReached = false;
+            int extraRowsToRealize = Math.Max(0, CacheRows);
 
             _knownExtendX = 0;
 
@@ -905,14 +1013,31 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
 
                 if (x != 0 && x + GetWidth(containerSize) > GetWidth(_viewport.Size))
                 {
+                    // finalize previous row in cache
+                    AddRowCacheEntry(currentRowStartIndex, y, rowHeight, currentRowCount);
+
+                    // If we've already reached the viewport end row earlier, count down extra rows
+                    if (endRowReached)
+                    {
+                        if (extraRowsToRealize <= 0)
+                        {
+                            newEndItemIndex = itemIndex - 1;
+                            break;
+                        }
+                        extraRowsToRealize--;
+                    }
+
                     x = 0;
                     y += rowHeight;
                     rowHeight = 0;
+                    currentRowStartIndex = itemIndex;
+                    currentRowCount = 0;
                 }
 
                 x += GetWidth(containerSize);
                 _knownExtendX = Math.Max(x, _knownExtendX);
                 rowHeight = Math.Max(rowHeight, GetHeight(containerSize));
+                currentRowCount++;
 
                 if (endItemIndexFound == false)
                 {
@@ -922,11 +1047,14 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
                             && y + rowHeight >= endOffsetY))
                     {
                         endItemIndexFound = true;
-
+                        endRowReached = true;
                         newEndItemIndex = itemIndex;
                     }
                 }
             }
+
+            // finalize last row
+            AddRowCacheEntry(currentRowStartIndex, y, rowHeight, currentRowCount);
 
             _endItemIndex = newEndItemIndex;
             Debug.WriteLine($"Start: {_startItemIndex} - End: {_endItemIndex}");
@@ -995,7 +1123,7 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
                 return null;
             }
 
-            if (!ItemSize.NearlyEquals(EmptySize))
+            if (!ItemSize.NearlyEquals(_EmptySize))
             {
                 return ItemSize;
             }
@@ -1020,7 +1148,7 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
         /// <returns>the assumed size of the item</returns>
         private Size GetAssumedItemSize(object? item)
         {
-            if (item is null) return EmptySize;
+            if (item is null) return _EmptySize;
 
             if (GetUpfrontKnownItemSize(item) is { } upfrontKnownItemSize)
             {
@@ -1047,15 +1175,21 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
         {
             double summedUpChildWidth;
             double extraWidth = 0;
+            var childCount = children.Count;
 
             if (AllowDifferentSizedItems)
             {
-                summedUpChildWidth = childSizes.Sum(childSize => GetWidth(childSize));
+                // Replace LINQ Sum with direct loop
+                summedUpChildWidth = 0;
+                for (int i = 0; i < childSizes.Count; i++)
+                {
+                    summedUpChildWidth += GetWidth(childSizes[i]);
+                }
 
                 if (StretchItems)
                 {
                     double unusedWidth = rowWidth - summedUpChildWidth;
-                    extraWidth = unusedWidth / children.Count;
+                    extraWidth = unusedWidth / childCount;
                     summedUpChildWidth = rowWidth;
                 }
             }
@@ -1064,7 +1198,7 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
                 double childWidth = GetWidth(childSizes[0]);
                 int itemsPerRow = IsGridLayoutEnabled ?
                     (int)Math.Max(Math.Floor(rowWidth / childWidth), 1) :
-                    children.Count;
+                    childCount;
 
                 if (StretchItems)
                 {
@@ -1094,9 +1228,16 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
 
             double x = -GetX(_viewport.TopLeft) + outerSpacing;
 
-            double rowHeight = childSizes.Max(childSize => GetHeight(childSize));
+            // Replace LINQ Max with direct loop
+            double rowHeight = 0;
+            for (int i = 0; i < childSizes.Count; i++)
+            {
+                var height = GetHeight(childSizes[i]);
+                if (height > rowHeight)
+                    rowHeight = height;
+            }
 
-            for (int i = 0; i < children.Count; i++)
+            for (int i = 0; i < childCount; i++)
             {
                 var child = children[i];
                 Size childSize = childSizes[i];
@@ -1158,17 +1299,29 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
         /// <summary>
         /// Calculates the avarage item size of all realized items
         /// </summary>
-        /// <returns>the avarage item size or <see cref="FallbackItemSize"/> if no items are available</returns>
+        /// <returns>the avarage item size or <see cref="_FallbackItemSize"/> if no items are available</returns>
         private Size CalculateAverageItemSize()
         {
-            if (_realizedElements!.Sizes.Count > 0)
+            var sizes = _realizedElements!.Sizes;
+            var count = sizes.Count;
+
+            if (count > 0)
             {
+                double totalWidth = 0;
+                double totalHeight = 0;
+
+                for (int i = 0; i < count; i++)
+                {
+                    totalWidth += sizes[i].Width;
+                    totalHeight += sizes[i].Height;
+                }
+
                 return new Size(
-                    Math.Round(_realizedElements!.Sizes.Average(size => size.Width)),
-                    Math.Round(_realizedElements!.Sizes.Average(size => size.Height)));
+                    Math.Round(totalWidth / count),
+                    Math.Round(totalHeight / count));
             }
 
-            return FallbackItemSize;
+            return _FallbackItemSize;
         }
 
         /// <summary>
@@ -1192,12 +1345,35 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
             var newViewportEndX = GetX(_viewport.BottomRight);
             var newViewportEndY = GetY(_viewport.BottomRight); // ? _viewport.Bottom : _viewport.Right);
 
+            var newViewportWidth = GetWidth(_viewport.Size);
+            if (!_lastViewportWidth.IsCloseTo(newViewportWidth))
+            {
+                _lastViewportWidth = newViewportWidth;
+                ClearRowCache();
+            }
+
             if (!oldViewportStartX.IsCloseTo(newViewportStartX) ||
                 !oldViewportEndX.IsCloseTo(newViewportEndX) ||
                 !oldViewportStartY.IsCloseTo(newViewportStartY) ||
                 !oldViewportEndY.IsCloseTo(newViewportEndY))
             {
-                InvalidateMeasure();
+                // Only invalidate if the new viewport is outside our cached window
+                bool withinCached = false;
+                if (_rowCache.Count > 0)
+                {
+                    // Cache now reflects the currently realized rows (in Y order).
+                    // Consider viewport "within cache" if it stays between first.Y and last.Y+last.Height.
+                    var firstRow = _rowCache[0];
+                    var lastRow = _rowCache[_rowCache.Count - 1];
+                    double minY = firstRow.Y;
+                    double maxY = lastRow.Y + lastRow.Height;
+                    withinCached = newViewportStartY >= minY && newViewportEndY <= maxY;
+                }
+
+                if (!withinCached)
+                {
+                    InvalidateMeasure();
+                }
             }
         }
 
@@ -1320,13 +1496,6 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
             Orientation == Orientation.Horizontal ? new Point(x, y) : new Point(y, x);
 
         /// <summary>
-        /// Creates a virtual Size based on the <see cref="Orientation"/>
-        /// </summary>
-        private Size CreateSize(double width, double height) => Orientation == Orientation.Horizontal ?
-            new Size(width, height) :
-            new Size(height, width);
-
-        /// <summary>
         /// Creates a virtual Rect based on the <see cref="Orientation"/>
         /// </summary>
         private Rect CreateRect(double x, double y, double width, double height) =>
@@ -1418,11 +1587,11 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
             var controlItem = (Control)item!;
             var generator = ItemContainerGenerator!;
 
-            if (!controlItem.IsSet(RecycleKeyProperty))
+            if (!controlItem.IsSet(_RecycleKeyProperty))
             {
                 generator.PrepareItemContainer(controlItem, controlItem, index);
                 AddInternalChild(controlItem);
-                controlItem.SetValue(RecycleKeyProperty, s_itemIsItsOwnContainer);
+                controlItem.SetValue(_RecycleKeyProperty, s_itemIsItsOwnContainer);
                 generator.ItemContainerPrepared(controlItem, item, index);
             }
 
@@ -1472,7 +1641,7 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
             var generator = ItemContainerGenerator!;
             var container = generator.CreateContainer(item, index, recycleKey);
 
-            container.SetValue(RecycleKeyProperty, recycleKey);
+            container.SetValue(_RecycleKeyProperty, recycleKey);
             generator.PrepareItemContainer(container, item, index);
             AddInternalChild(container);
             generator.ItemContainerPrepared(container, item, index);
@@ -1492,7 +1661,7 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
 
             _scrollAnchorProvider?.UnregisterAnchorCandidate(element);
 
-            var recycleKey = element.GetValue(RecycleKeyProperty);
+            var recycleKey = element.GetValue(_RecycleKeyProperty);
 
             if (recycleKey is null)
             {
@@ -1523,7 +1692,7 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
         {
             Debug.Assert(ItemContainerGenerator is not null);
 
-            var recycleKey = element.GetValue(RecycleKeyProperty);
+            var recycleKey = element.GetValue(_RecycleKeyProperty);
 
             if (recycleKey is null || recycleKey == s_itemIsItsOwnContainer)
             {
@@ -1612,11 +1781,12 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
 
                     if (Orientation == Orientation.Horizontal)
                     {
+                        var itemCount = Items.Count;
                         foreach (var child in VisualChildren)
                         {
                             double snapPoint = 0;
 
-                            foreach (var item in Items)
+                            for (int i = 0; i < itemCount; i++)
                             {
                                 if (lineSize + child.Bounds.Height > _viewport.Size.Height && lineSize != 0)
                                 {
@@ -1649,11 +1819,12 @@ namespace MahApps.IconPacksBrowser.Avalonia.Controls
                         throw new InvalidOperationException();
                     if (Orientation == Orientation.Vertical)
                     {
+                        var itemCount = Items.Count;
                         foreach (var child in VisualChildren)
                         {
                             double snapPoint = 0;
 
-                            foreach (var item in Items)
+                            for (int i = 0; i < itemCount; i++)
                             {
                                 if (lineSize + child.Bounds.Width > _viewport.Size.Width && lineSize != 0)
                                 {

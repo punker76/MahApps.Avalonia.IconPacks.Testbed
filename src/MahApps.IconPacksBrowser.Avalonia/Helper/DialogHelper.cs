@@ -1,17 +1,17 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Platform.Storage;
+using FluentAvalonia.UI.Controls;
 
 namespace MahApps.IconPacksBrowser.Avalonia.Helper;
 
 public class DialogManager
 {
-    private static readonly Dictionary<object, Visual> RegistrationMapper =
+    private static readonly Dictionary<object, Visual> _RegistrationMapper =
         new Dictionary<object, Visual>();
 
     static DialogManager()
@@ -29,13 +29,16 @@ public class DialogManager
         // Unregister any old registered context
         if (e.OldValue != null)
         {
-            RegistrationMapper.Remove(e.OldValue);
+            _RegistrationMapper.Remove(e.OldValue);
         }
 
         // Register any new context
         if (e.NewValue != null)
         {
-            RegistrationMapper.Add(e.NewValue, sender);
+            _RegistrationMapper.Add(e.NewValue, sender);
+            
+            // Remove the registration when the visual is detached from the visual tree
+            sender.DetachedFromVisualTree += (s, _) => _RegistrationMapper.Remove(e.NewValue);
         }
     }
 
@@ -68,7 +71,7 @@ public class DialogManager
     /// <returns>The registered Visual for the context or null if none was found</returns>
     public static Visual? GetVisualForContext(object context)
     {
-        return RegistrationMapper.TryGetValue(context, out var result) ? result : null;
+        return _RegistrationMapper.TryGetValue(context, out var result) ? result : null;
     }
 
     /// <summary>
@@ -116,7 +119,42 @@ public static class DialogHelper
                 });
 
             // return the result
-            return storageFiles.Select(s => s.Name);
+            return storageFiles.Select(s => s.TryGetLocalPath() ?? s.Name);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Shows an open folder dialog for a registered context, most likely a ViewModel
+    /// </summary>
+    /// <param name="context">The context</param>
+    /// <param name="title">The dialog title or a default is null</param>
+    /// /// <param name="selectMany">Is selecting many folders allowed?</param>
+    /// <returns>An array of folder names</returns>
+    /// <exception cref="ArgumentNullException">if context was null</exception>
+    public static async Task<IEnumerable<string>?> OpenFolderDialogAsync(this object? context, string? title = null, bool selectMany = true)
+    {
+        if (context == null)
+        {
+            throw new ArgumentNullException(nameof(context));
+        }
+
+        // lookup the TopLevel for the context
+        var topLevel = DialogManager.GetTopLevelForContext(context);
+
+        if (topLevel != null)
+        {
+            // Open the file dialog
+            var storageFolders = await topLevel.StorageProvider.OpenFolderPickerAsync(
+                new FolderPickerOpenOptions()
+                {
+                    AllowMultiple = selectMany,
+                    Title = title ?? "Select any folder(s)"
+                });
+
+            // return the result
+            return storageFolders.Select(s => s.TryGetLocalPath() ?? s.Name);
         }
 
         return null;
@@ -128,9 +166,12 @@ public static class DialogHelper
     /// <param name="context">The context</param>
     /// <param name="title">The dialog title or a default is null</param>
     /// <param name="filters">The filter to use</param>
-    /// <returns>The chosen file name</returns>
+    /// <param name="fileNameSuggestion">the suggested file name</param>
+    /// <param name="defaultExtension">the default extension</param>
+    /// <returns>The chosen file as storage item</returns>
     /// <exception cref="ArgumentNullException">if context was null</exception>
-    public static async Task<Stream?> SaveFileDialogAsync(this object? context, string? title = null, IReadOnlyList<FilePickerFileType>? filters = null)
+    public static async Task<IStorageFile?> SaveFileDialogAsync(this object? context, string? title = null, IReadOnlyList<FilePickerFileType>? filters = null,
+        string? fileNameSuggestion = null, string? defaultExtension = null)
     {
         if (context == null)
         {
@@ -148,14 +189,33 @@ public static class DialogHelper
                 {
                     ShowOverwritePrompt = true,
                     FileTypeChoices = filters,
-                    Title = title ?? "Save File As"
+                    Title = title ?? "Save File As", 
+                    SuggestedFileName = fileNameSuggestion
                 });
 
             // return the result
-            if (storageFile != null) return await storageFile.OpenWriteAsync();
+            if (storageFile != null) return storageFile;
         }
 
         return null;
+    }
+
+
+    public static async Task<ContentDialogResult> ShowMessageAsync(this object? context, string? title, object? content)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        // lookup the TopLevel for the context
+        var topLevel = DialogManager.GetTopLevelForContext(context);
+
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = content,
+            PrimaryButtonText = "OK",
+        };
+
+        return await dialog.ShowAsync(topLevel);
     }
 
     public static async Task SetClipboardContentAsync(this object? context, string content)
@@ -176,12 +236,13 @@ public static class DialogHelper
         ArgumentNullException.ThrowIfNull(context);
 
         var topLevel = DialogManager.GetTopLevelForContext(context);
-        Uri? navigateUri = uri switch {
+        Uri? navigateUri = uri switch
+        {
             Uri u => u,
             string s => new Uri(s),
             _ => null
         };
-        
+
         if (navigateUri is not null)
         {
             await topLevel!.Launcher.LaunchUriAsync(navigateUri);

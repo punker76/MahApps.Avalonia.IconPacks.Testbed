@@ -1,10 +1,8 @@
 using System;
 using System.ComponentModel;
 using System.Linq;
-using IconPacks.Avalonia.Core;
 using IconPacks.Avalonia.Core.Attributes;
 using MahApps.IconPacksBrowser.Avalonia.Helper;
-using SkiaSharp;
 
 namespace MahApps.IconPacksBrowser.Avalonia.ViewModels;
 
@@ -26,6 +24,11 @@ public interface IIconViewModel
     string? CopyToClipboardAsContentText { get; }
     string? CopyToClipboardAsPathIconText { get; }
     string? CopyToClipboardAsGeometryText { get; }
+
+    /// <summary>
+    /// Gets a lowercase filter string.
+    /// </summary>
+    string FilterString { get; }
 }
 
 public class IconViewModel : ViewModelBase, IIconViewModel
@@ -37,20 +40,21 @@ public class IconViewModel : ViewModelBase, IIconViewModel
         IconType = enumType;
         Value = k;
         MetaData = metaData;
+        FilterString = (Name.ToLowerInvariant() + " " + Description.ToLowerInvariant());
     }
 
-    public string? CopyToClipboardText => ExportHelper.FillTemplate(ExportHelper.ClipboardWpf, new ExportParameters(this)); // $"<iconPacks:{IconPackType.Name} Kind=\"{Name}\" />";
+    public string CopyToClipboardText => ExportHelper.FillTemplate(ExportHelper.ClipboardWpf, new ExportParameters(this)); // $"<iconPacks:{IconPackType.Name} Kind=\"{Name}\" />";
 
-    public string? CopyToClipboardWpfGeometry =>
+    public string CopyToClipboardWpfGeometry =>
         ExportHelper.FillTemplate(ExportHelper.ClipboardWpfGeometry, new ExportParameters(this)); // $"<iconPacks:{IconPackType.Name} Kind=\"{Name}\" />";
 
-    public string? CopyToClipboardAsContentText =>
+    public string CopyToClipboardAsContentText =>
         ExportHelper.FillTemplate(ExportHelper.ClipboardContent, new ExportParameters(this)); // $"{{iconPacks:{IconPackType.Name.Replace("PackIcon", "")} Kind={Name}}}";
 
-    public string? CopyToClipboardAsPathIconText =>
+    public string CopyToClipboardAsPathIconText =>
         ExportHelper.FillTemplate(ExportHelper.ClipboardUwp, new ExportParameters(this)); // $"<iconPacks:{IconPackType.Name.Replace("PackIcon", "PathIcon")} Kind=\"{Name}\" />";
 
-    public string? CopyToClipboardAsGeometryText => ExportHelper.FillTemplate(ExportHelper.ClipboardData, new ExportParameters(this)); // GetPackIconControlBase().Data;
+    public string CopyToClipboardAsGeometryText => ExportHelper.FillTemplate(ExportHelper.ClipboardData, new ExportParameters(this)); // GetPackIconControlBase().Data;
 
     public string Name { get; set; }
 
@@ -71,4 +75,6 @@ public class IconViewModel : ViewModelBase, IIconViewModel
         var fieldInfo = value.GetType().GetField(value.ToString());
         return fieldInfo?.GetCustomAttributes(typeof(DescriptionAttribute), false).FirstOrDefault() is DescriptionAttribute attribute ? attribute.Description : value.ToString();
     }
+
+    public string FilterString { get; }
 }

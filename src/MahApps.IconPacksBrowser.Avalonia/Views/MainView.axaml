@@ -9,38 +9,43 @@
              xmlns:iconPacks="https://github.com/MahApps/IconPacks.Avalonia"
              xmlns:controls="clr-namespace:MahApps.IconPacksBrowser.Avalonia.Controls"
              xmlns:converters="clr-namespace:MahApps.IconPacksBrowser.Avalonia.Converters"
-             xmlns:windowing="clr-namespace:FluentAvalonia.UI.Windowing;assembly=FluentAvalonia"
              xmlns:views="clr-namespace:MahApps.IconPacksBrowser.Avalonia.Views"
              d:DesignWidth="800"
              d:DesignHeight="450"
-             helper:DialogManager.Register="{Binding}"
+             helper:DialogManager.Register="{Binding Mode=OneTime}"
              x:DataType="vm:MainViewModel"
+             Design.DataContext="{x:Static vm:MainViewModel.Instance}"
              mc:Ignorable="d">
-    <Design.DataContext>
-        <!--
-            This only sets the DataContext for the previewer in an IDE,
-            to set the actual DataContext for runtime, set the DataContext property in code (look at App.axaml.cs)
-        -->
-        <vm:MainViewModel />
-    </Design.DataContext>
 
     <Grid RowDefinitions="Auto,*,Auto">
         <Border Grid.Row="0"
                 Height="48"
                 BorderBrush="{DynamicResource AccentFillColorDefaultBrush}"
-                BorderThickness="0,0,0,3"
                 Margin="0,0,0,1"
                 DockPanel.Dock="Top">
             <DockPanel LastChildFill="True">
+                <!-- Loading indicator -->
+                <ProgressBar DockPanel.Dock="Bottom" 
+                             Height="3" 
+                             IsIndeterminate="{Binding IsLoading}"
+                             Value="100"
+                             HorizontalAlignment="Stretch"  />
+
                 <!-- Placeholder for WindowButtons -->
                 <Border x:Name="WindowButtonsPlaceHolder"
                         DockPanel.Dock="Right"
                         Width="0" />
+                
+                <!-- HamburgerMenuControls -->
+                <ToggleButton IsChecked="{Binding #NavigationView.IsPaneOpen}"
+                              Theme="{StaticResource PaneToggleButtonStyle}">
+                </ToggleButton>
+
                 <TextBox x:Name="FilterTextBox"
-                         MinWidth="400"
+                         MinWidth="{OnFormFactor Desktop=400, Default=50}"
                          Margin="5"
                          VerticalContentAlignment="Center"
-                         Watermark="Filter by... (Ctrl + F)"
+                         Watermark="{OnFormFactor Desktop='Filter by... (Ctrl + F)', Default='Filter by...'}"
                          BorderBrush="{DynamicResource SurfaceStrokeColorDefaultBrush}"
                          CornerRadius="{Binding $self.Bounds, Converter={x:Static converters:BoundsToCornerRadiusConverter.Instance}}"
                          BorderThickness="1"
@@ -51,7 +56,7 @@
                                                           VerticalAlignment="Center"
                                                           Height="14"
                                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                                          Margin="10,0,0,0"/>
+                                                          Margin="10,0,0,0" />
                     </TextBox.InnerLeftContent>
                     <ToolTip.Tip>
                         <StackPanel Spacing="5">
@@ -73,24 +78,34 @@
                 <TransitioningContentControl Margin="15,0"
                                              VerticalAlignment="Center"
                                              Foreground="{DynamicResource AccentFillColorDefaultBrush}"
-                                             FontSize="30"
+                                             FontSize="{OnFormFactor Mobile=20, Default=30}"
                                              FontWeight="DemiBold"
-                                             Content="{Binding SelectedIconPackNavigationItem.Title}" />
+                                             Content="{Binding SelectedNavigationItem.Title}" />
             </DockPanel>
         </Border>
-
-
-        <fa:NavigationView Grid.Row="1"
-                           PaneDisplayMode="Left"
-                           IsPaneOpen="True"
+        
+        <fa:NavigationView x:Name="NavigationView"
+                           Grid.Row="1"
+                           PaneDisplayMode="Auto"
                            OpenPaneLength="205"
+                           CompactPaneLength="0"
+                           IsPaneToggleButtonVisible="False"
                            MenuItemsSource="{Binding AvailableIconPacks}"
-                           SelectedItem="{Binding SelectedIconPackNavigationItem}">
+                           FooterMenuItemsSource="{Binding OptionNavigationItems}"
+                           IsSettingsVisible="False"
+                           SelectedItem="{Binding SelectedNavigationItem}"
+                           Content="{Binding SelectedNavigationItem}">
             <fa:NavigationView.MenuItemTemplateSelector>
                 <helper:MenuItemTemplateSelector>
                     <helper:MenuItemTemplateSelector.ItemTemplate>
-                        <DataTemplate DataType="vm:NavigationItemViewModelBase">
-                            <fa:NavigationViewItem Content="{Binding Title}" IconSource="{Binding Icon}" />
+                        <DataTemplate DataType="vm:IconPackNavigationItemViewModel">
+                            <fa:NavigationViewItem>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Stretch" Spacing="5">
+                                    <fa:IconSourceElement IconSource="{Binding Icon}" 
+                                                          MaxWidth="{DynamicResource ControlContentThemeFontSize}"/>
+                                    <ContentControl Content="{Binding Title}"/>
+                                </StackPanel>
+                            </fa:NavigationViewItem>
                         </DataTemplate>
                     </helper:MenuItemTemplateSelector.ItemTemplate>
                     <helper:MenuItemTemplateSelector.SeparatorTemplate>
@@ -101,25 +116,39 @@
                 </helper:MenuItemTemplateSelector>
             </fa:NavigationView.MenuItemTemplateSelector>
 
-            <Grid ColumnDefinitions="*,Auto" >
+            <fa:NavigationView.DataTemplates>
+                <!-- We have to use specialized DataTemplates bevore any other since these will be resolved first -->
+                <DataTemplate DataType="vm:SettingsNavigationItem">
+                    <views:SettingsView DataContext="{Binding Tag}"/>
+                </DataTemplate>
+                
+                <DataTemplate DataType="vm:AboutNavigationItem">
+                    <views:AboutView />
+                </DataTemplate>
+                
+                <DataTemplate DataType="vm:NavigationItemViewModelBase">
+                    <Grid ColumnDefinitions="*,Auto" DataContext="{x:Static vm:MainViewModel.Instance}"
+                          x:DataType="vm:MainViewModel">
+                        <ListBox Grid.Column="0"
+                                 Margin="2"
+                                 ItemTemplate="{StaticResource IconPacksBrowser.DataTemplates.ListBox.IconViewModel}"
+                                 ItemsSource="{Binding VisibleIcons}"
+                                 ItemContainerTheme="{StaticResource IconPackBrowserListBoxItemStyle}"
+                                 SelectedValue="{Binding SelectedIcon}">
 
-                <ListBox Grid.Column="0"
-                         Margin="2"
-                         ItemTemplate="{StaticResource IconPacksBrowser.DataTemplates.ListBox.IconViewModel}"
-                         ItemsSource="{Binding VisibleIcons}"
-                         ItemContainerTheme="{StaticResource IconPackBrowserListBoxItemStyle}"
-                         SelectedValue="{Binding SelectedIcon}">
+                            <ListBox.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <controls:VirtualizingWrapPanel SpacingMode="Uniform" />
+                                </ItemsPanelTemplate>
+                            </ListBox.ItemsPanel>
+                        </ListBox>
 
-                    <ListBox.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <controls:VirtualizingWrapPanel SpacingMode="Uniform" />
-                        </ItemsPanelTemplate>
-                    </ListBox.ItemsPanel>
-                </ListBox>
+                        <views:IconPreviewer Grid.Column="1" />
+                    </Grid>
+                </DataTemplate>
+            </fa:NavigationView.DataTemplates>
 
-                <views:IconPreviewer Grid.Column="1"  />
 
-            </Grid>
         </fa:NavigationView>
 
         <StackPanel Grid.Row="2"
@@ -160,20 +189,21 @@
                 </Style>
             </StackPanel.Styles>
 
-            <ContentControl Content="{Binding AppVersion, Mode=OneWay, StringFormat='{}Browser version v{0}'}" />
-            <Separator />
-
-            <ContentControl Content="{Binding SelectedIconPackNavigationItem.Tag, Converter={x:Static converters:GetAssemblyVersionConverter.Instance}, Mode=OneWay, StringFormat='{}IconPack version v{0}'}" IsVisible="{Binding SelectedIconPackNavigationItem.Tag, Converter={x:Static ObjectConverters.IsNotNull}}" />
-            <Separator IsVisible="{Binding SelectedIconPackNavigationItem, Converter={x:Static ObjectConverters.IsNotNull}}" />
-
-            <ContentControl Content="{Binding SelectedIconPackNavigationItem, Mode=OneWay}">
+            <!-- Hide this on Mobile due to small screen size -->
+            <ContentControl Content="{Binding AppVersion, Mode=OneWay, StringFormat='{}Browser version v{0}'}"
+                            IsVisible="{OnFormFactor Default=true, Mobile=false}"/>
+            <Separator IsVisible="{OnFormFactor Default=true, Mobile=false}"/>
+            
+            <ContentControl Content="{Binding SelectedNavigationItem, Mode=OneWay}">
                 <ContentControl.DataTemplates>
                     <DataTemplate DataType="{x:Type vm:IconPackNavigationItemViewModel}">
                         <TextBlock>
                             <TextBlock.Text>
-                                <MultiBinding StringFormat="{}{0} with {1:N0} icons">
+                                <MultiBinding StringFormat="{}{0} (v{2}) with {1:N0} icons">
                                     <Binding Mode="OneWay" Path="Title" />
                                     <Binding Mode="OneWay" Path="IconPack.IconCount" />
+                                    <Binding Mode="OneWay" Path="Tag" 
+                                             Converter="{x:Static converters:GetAssemblyVersionConverter.Instance}" />
                                 </MultiBinding>
                             </TextBlock.Text>
                         </TextBlock>
