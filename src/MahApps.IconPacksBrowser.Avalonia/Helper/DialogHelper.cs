@@ -1,17 +1,19 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input.Platform;
 using Avalonia.Platform.Storage;
+using MahApps.IconPacksBrowser.Avalonia.Controls.Dialogs;
 
 namespace MahApps.IconPacksBrowser.Avalonia.Helper;
 
 public class DialogManager
 {
-    private static readonly Dictionary<object, Visual> RegistrationMapper =
+    private static readonly Dictionary<object, Visual> _RegistrationMapper =
         new Dictionary<object, Visual>();
 
     static DialogManager()
@@ -29,13 +31,23 @@ public class DialogManager
         // Unregister any old registered context
         if (e.OldValue != null)
         {
-            RegistrationMapper.Remove(e.OldValue);
+            _RegistrationMapper.Remove(e.OldValue);
         }
 
         // Register any new context
         if (e.NewValue != null)
         {
-            RegistrationMapper.Add(e.NewValue, sender);
+            var newValue = e.NewValue; 
+            _RegistrationMapper[newValue] = sender;
+            
+            // Remove the registration when the visual is detached from the visual tree
+            sender.DetachedFromVisualTree += (_, _) =>
+            {
+                if (_RegistrationMapper.TryGetValue(newValue, out var current) && ReferenceEquals(current, sender))
+                {
+                    _RegistrationMapper.Remove(newValue);
+                }
+            };
         }
     }
 
@@ -68,7 +80,7 @@ public class DialogManager
     /// <returns>The registered Visual for the context or null if none was found</returns>
     public static Visual? GetVisualForContext(object context)
     {
-        return RegistrationMapper.TryGetValue(context, out var result) ? result : null;
+        return _RegistrationMapper.TryGetValue(context, out var result) ? result : null;
     }
 
     /// <summary>
@@ -116,7 +128,42 @@ public static class DialogHelper
                 });
 
             // return the result
-            return storageFiles.Select(s => s.Name);
+            return storageFiles.Select(s => s.TryGetLocalPath() ?? s.Name);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Shows an open folder dialog for a registered context, most likely a ViewModel
+    /// </summary>
+    /// <param name="context">The context</param>
+    /// <param name="title">The dialog title or a default is null</param>
+    /// /// <param name="selectMany">Is selecting many folders allowed?</param>
+    /// <returns>An array of folder names</returns>
+    /// <exception cref="ArgumentNullException">if context was null</exception>
+    public static async Task<IEnumerable<string>?> OpenFolderDialogAsync(this object? context, string? title = null, bool selectMany = true)
+    {
+        if (context == null)
+        {
+            throw new ArgumentNullException(nameof(context));
+        }
+
+        // lookup the TopLevel for the context
+        var topLevel = DialogManager.GetTopLevelForContext(context);
+
+        if (topLevel != null)
+        {
+            // Open the file dialog
+            var storageFolders = await topLevel.StorageProvider.OpenFolderPickerAsync(
+                new FolderPickerOpenOptions()
+                {
+                    AllowMultiple = selectMany,
+                    Title = title ?? "Select any folder(s)"
+                });
+
+            // return the result
+            return storageFolders.Select(s => s.TryGetLocalPath() ?? s.Name);
         }
 
         return null;
@@ -128,9 +175,12 @@ public static class DialogHelper
     /// <param name="context">The context</param>
     /// <param name="title">The dialog title or a default is null</param>
     /// <param name="filters">The filter to use</param>
-    /// <returns>The chosen file name</returns>
+    /// <param name="fileNameSuggestion">the suggested file name</param>
+    /// <param name="defaultExtension">the default extension</param>
+    /// <returns>The chosen file as storage item</returns>
     /// <exception cref="ArgumentNullException">if context was null</exception>
-    public static async Task<Stream?> SaveFileDialogAsync(this object? context, string? title = null, IReadOnlyList<FilePickerFileType>? filters = null)
+    public static async Task<IStorageFile?> SaveFileDialogAsync(this object? context, string? title = null, IReadOnlyList<FilePickerFileType>? filters = null,
+        string? fileNameSuggestion = null, string? defaultExtension = null)
     {
         if (context == null)
         {
@@ -148,14 +198,22 @@ public static class DialogHelper
                 {
                     ShowOverwritePrompt = true,
                     FileTypeChoices = filters,
-                    Title = title ?? "Save File As"
+                    Title = title ?? "Save File As", 
+                    SuggestedFileName = fileNameSuggestion
                 });
 
             // return the result
-            if (storageFile != null) return await storageFile.OpenWriteAsync();
+            if (storageFile != null) return storageFile;
         }
 
         return null;
+    }
+    
+    public static async Task ShowMessageAsync(this object? context, string? title, object? content)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        
+        await ShowOverlayDialogAsync<DialogResult?>(context, title ?? string.Empty, content, DialogCommands.Ok);
     }
 
     public static async Task SetClipboardContentAsync(this object? context, string content)
@@ -176,15 +234,59 @@ public static class DialogHelper
         ArgumentNullException.ThrowIfNull(context);
 
         var topLevel = DialogManager.GetTopLevelForContext(context);
-        Uri? navigateUri = uri switch {
+        Uri? navigateUri = uri switch
+        {
             Uri u => u,
             string s => new Uri(s),
             _ => null
         };
-        
+
         if (navigateUri is not null)
         {
             await topLevel!.Launcher.LaunchUriAsync(navigateUri);
         }
+    }
+    
+    /// <summary>
+    /// Shows an overlay dialog for a given context.
+    /// </summary>
+    /// <param name="context">the context to resolve the TopLevel</param>
+    /// <param name="title">The title of the dialog</param>
+    /// <param name="content">The content to show</param>
+    /// <param name="dialogCommands">The <see cref="DialogCommands"/> to show built in commands</param>
+    /// <typeparam name="T">The expected return type</typeparam>
+    /// <returns>the dialog result</returns>
+    /// <exception cref="InvalidOperationException">If either the Toplevel or the Overlayer wasn't found</exception>
+    public static async Task<T?> ShowOverlayDialogAsync<T>(
+        this object? context, 
+        string title,
+        object? content,
+        params DialogCommand[] dialogCommands)
+    {
+        var tcs = new TaskCompletionSource<object?>();
+
+        ArgumentNullException.ThrowIfNull(context);
+
+        var overlayDialog = new OverlayDialog(tcs)
+        {
+            Content = content,
+            Header = title,
+            DialogCommands = dialogCommands
+        };
+
+        // Get the owner window. If it is null, throw an exception
+        var topLevel = DialogManager.GetTopLevelForContext(context)
+                       ?? throw new InvalidOperationException("Unable to find TopLevel for context");
+        
+        var overlayLayer = OverlayLayer.GetOverlayLayer(topLevel) ??
+                           throw new InvalidOperationException("Unable to find OverlayLayer");
+        
+        overlayLayer.Children.Add(overlayDialog); 
+
+        var result = await tcs.Task;
+        
+        overlayLayer.Children.Remove(overlayDialog);
+        
+        return (T?)result;
     }
 }

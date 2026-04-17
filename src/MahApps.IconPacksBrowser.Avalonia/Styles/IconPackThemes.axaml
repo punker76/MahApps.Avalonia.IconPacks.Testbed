@@ -1,0 +1,235 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:iconPacks="https://github.com/MahApps/IconPacks.Avalonia"
+                    xmlns:viewModels="clr-namespace:MahApps.IconPacksBrowser.Avalonia.ViewModels"
+                    x:DataType="viewModels:IIconViewModel">
+
+    <DataTemplate x:Key="IconPacksBrowser.DataTemplates.ListBox.IconViewModel" DataType="viewModels:IIconViewModel">
+        <Grid x:Name="Root"
+              Width="128"
+              Height="128"
+              Background="Transparent"
+              RowDefinitions="*,Auto">
+            <iconPacks:PackIconControl Grid.Row="0"
+                                       Width="48"
+                                       Height="48"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"
+                                       Kind="{Binding Value, Mode=OneTime}" />
+
+            <TextBlock Grid.Row="1"
+                       Margin="2"
+                       HorizontalAlignment="Center"
+                       Text="{Binding Name, Mode=OneTime}"
+                       TextTrimming="CharacterEllipsis" />
+        </Grid>
+    </DataTemplate>
+
+
+    <SolidColorBrush x:Key="IconPackBrowserListBoxItemSelectedBackground"
+                     Opacity="0.1"
+                     Color="{DynamicResource ThemeAccentColor}" />
+    <SolidColorBrush x:Key="IconPackBrowserListBoxItemPointerOverBackground"
+                     Opacity="0.05"
+                     Color="{DynamicResource ThemeAccentColor}" />
+    <SolidColorBrush x:Key="IconPackBrowserListBoxItemSelectedPointerOverBackground"
+                     Opacity="0.15"
+                     Color="{DynamicResource ThemeAccentColor}" />
+    <SolidColorBrush x:Key="IconPackBrowserListBoxItemButtonPanelBackground"
+                     Color="{DynamicResource ThemeAccentColor}" Opacity="0.2" />
+
+    <!--  Shared context flyout to avoid creating one per realized container  -->
+    <MenuFlyout x:Key="IconPackBrowserListItemActionsFlyout">
+        <MenuItem Command="{Binding Source={x:Static viewModels:MainViewModel.Instance}, Path=CopyToClipboardTextCommand}"
+                  CommandParameter="{Binding}"
+                  Header="{Binding Value, StringFormat='{}Copy {0} to clipboard as element'}">
+            <MenuItem.Icon>
+                <StackPanel Orientation="Horizontal">
+                    <iconPacks:PackIconBoxIcons Width="7"
+                                                Margin="1,0"
+                                                Kind="RegularChevronLeft" />
+                    <iconPacks:PackIconBoxIcons Width="7"
+                                                Margin="1,0"
+                                                Kind="RegularChevronRight" />
+                </StackPanel>
+            </MenuItem.Icon>
+        </MenuItem>
+
+        <MenuItem Command="{Binding Source={x:Static viewModels:MainViewModel.Instance}, Path=CopyToClipboardAsContentTextCommand}"
+                  CommandParameter="{Binding}"
+                  Header="{Binding Value, StringFormat='{}Copy {0} to clipboard as content'}"
+                  Icon="{iconPacks:BoxIcons Width=14,
+                                            Height=14,
+                                            Kind=RegularBracket}" />
+
+        <MenuItem Command="{Binding Source={x:Static viewModels:MainViewModel.Instance}, Path=CopyToClipboardAsPathIconTextCommand}"
+                  CommandParameter="{Binding}"
+                  Header="{Binding Value, StringFormat='{}Copy {0} to clipboard as PathIcon element'}"
+                  Icon="{iconPacks:BoxIcons Kind=RegularPolygon,
+                                            Width=14,
+                                            Height=14}" />
+
+        <MenuItem Command="{Binding Source={x:Static viewModels:MainViewModel.Instance}, Path=CopyToClipboardAsGeometryTextCommand}"
+                  CommandParameter="{Binding}"
+                  Header="{Binding Value, StringFormat='{}Copy {0} to clipboard as Geometry'}"
+                  Icon="{iconPacks:BoxIcons Kind=RegularPencil,
+                                            Width=14,
+                                            Height=14}" />
+
+        <Separator />
+
+        <MenuItem Command="{Binding LaunchUriCommand, Source={x:Static viewModels:MainViewModel.Instance}}"
+                  CommandParameter="{Binding MetaData.ProjectUrl, Mode=OneWay}"
+                  Header="View IconPack-Website"
+                  Icon="{iconPacks:Octicons Kind=LinkExternal,
+                                            Width=14,
+                                            Height=14}" />
+
+        <MenuItem Command="{Binding LaunchUriCommand, Source={x:Static viewModels:MainViewModel.Instance}}"
+                  CommandParameter="{Binding MetaData.LicenseUrl, Mode=OneWay}"
+                  Header="View IconPack-License"
+                  Icon="{iconPacks:Octicons Kind=Law,
+                                            Width=14,
+                                            Height=14}" />
+    </MenuFlyout>
+
+    <ControlTheme x:Key="IconPackBrowserListBoxItemStyle" TargetType="ListBoxItem">
+        <Setter Property="FontFamily" Value="{DynamicResource ContentControlThemeFontFamily}" />
+        <Setter Property="FontSize" Value="{DynamicResource FontSizeNormal}" />
+        <Setter Property="Background" Value="{DynamicResource ThemeBackgroundBrush}" />
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="Foreground" Value="{DynamicResource ThemeForegroundBrush}" />
+        <Setter Property="Padding" Value="16,0,12,0" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="MinWidth" Value="40" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="BorderThickness" Value="1" />
+        <!--  Use shared flyout instance to reduce per-container allocations  -->
+        <Setter Property="ContextFlyout" Value="{StaticResource IconPackBrowserListItemActionsFlyout}" />
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Grid>
+                    <ContentPresenter Name="PART_ContentPresenter"
+                                      Margin="2"
+                                      Padding="{TemplateBinding Padding}"
+                                      HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                      VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                      Background="{TemplateBinding Background}"
+                                      BorderBrush="{TemplateBinding BorderBrush}"
+                                      BorderThickness="{TemplateBinding BorderThickness}"
+                                      Content="{TemplateBinding Content}"
+                                      ContentTemplate="{TemplateBinding ContentTemplate}"
+                                      CornerRadius="{TemplateBinding CornerRadius}" />
+
+                    <!--  Overlay toolbar moved from DataTemplate to container template  -->
+
+                    <Border x:Name="PART_Overlay"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Top"
+                            IsHitTestVisible="False"
+                            IsVisible="False"
+                            Margin="0,2"
+                            CornerRadius="11"
+                            Background="{DynamicResource IconPackBrowserListBoxItemButtonPanelBackground}">
+
+                        <StackPanel Margin="11,0" Orientation="Horizontal" Spacing="2">
+                            <Button Theme="{StaticResource IconToolButton}"
+                                    Command="{Binding Source={x:Static viewModels:MainViewModel.Instance}, Path=CopyToClipboardTextCommand}"
+                                    CommandParameter="{Binding}"
+                                    ToolTip.Tip="{Binding Value, StringFormat='{}Copy {0} to clipboard as element'}">
+                                <StackPanel Orientation="Horizontal">
+                                    <iconPacks:PackIconBoxIcons Width="7"
+                                                                Margin="1,0"
+                                                                Kind="RegularChevronLeft" />
+                                    <iconPacks:PackIconBoxIcons Width="7"
+                                                                Margin="1,0"
+                                                                Kind="RegularChevronRight" />
+                                </StackPanel>
+                            </Button>
+                            <Button Theme="{StaticResource IconToolButton}"
+                                    Command="{Binding Source={x:Static viewModels:MainViewModel.Instance}, Path=CopyToClipboardAsContentTextCommand}"
+                                    CommandParameter="{Binding}"
+                                    ToolTip.Tip="{Binding Value, StringFormat='{}Copy {0} to clipboard as content'}">
+                                <iconPacks:PackIconBoxIcons Width="14"
+                                                            Height="14"
+                                                            Kind="RegularBracket" />
+                            </Button>
+                            <Button Theme="{StaticResource IconToolButton}"
+                                    Command="{Binding Source={x:Static viewModels:MainViewModel.Instance}, Path=CopyToClipboardAsPathIconTextCommand}"
+                                    CommandParameter="{Binding}"
+                                    ToolTip.Tip="{Binding Value, StringFormat='{}Copy {0} to clipboard as PathIcon element'}">
+                                <iconPacks:PackIconBoxIcons Width="14"
+                                                            Height="14"
+                                                            Kind="RegularPolygon" />
+                            </Button>
+                            <Button Theme="{StaticResource IconToolButton}"
+                                    Command="{Binding Source={x:Static viewModels:MainViewModel.Instance}, Path=CopyToClipboardAsGeometryTextCommand}"
+                                    CommandParameter="{Binding}"
+                                    ToolTip.Tip="{Binding Value, StringFormat='{}Copy {0} to clipboard as Geometry'}">
+                                <iconPacks:PackIconBoxIcons Width="14"
+                                                            Height="14"
+                                                            Kind="RegularPencil" />
+                            </Button>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </ControlTemplate>
+        </Setter>
+
+
+        <Style Selector="^:disabled">
+            <!--  There's no Disabled brush for LVI, so just dim opacity  -->
+            <Setter Property="Opacity" Value="0.5" />
+        </Style>
+
+        <Style Selector="^:pointerover">
+            <Style Selector="^ /template/ ContentPresenter#PART_ContentPresenter">
+                <Setter Property="Background" Value="{DynamicResource IconPackBrowserListBoxItemPointerOverBackground}" />
+                <Setter Property="Foreground" Value="{DynamicResource ThemeForegroundBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource ThemeAccentBrush}" />
+            </Style>
+            <Style Selector="^ /template/ Border#PART_Overlay">
+                <Setter Property="IsVisible" Value="True" />
+                <Setter Property="IsHitTestVisible" Value="True" />
+            </Style>
+        </Style>
+
+        <Style Selector="^:pressed">
+            <Style Selector="^ /template/ ContentPresenter#PART_ContentPresenter">
+                <Setter Property="Background" Value="{DynamicResource IconPackBrowserListBoxItemSelectedBackground}" />
+                <Setter Property="Foreground" Value="{DynamicResource ThemeForegroundBrush}" />
+            </Style>
+        </Style>
+
+        <Style Selector="^:selected">
+            <Setter Property="BorderBrush" Value="{DynamicResource ThemeAccentBrush}" />
+            <Style Selector="^ /template/ ContentPresenter#PART_ContentPresenter">
+                <Setter Property="Background" Value="{DynamicResource IconPackBrowserListBoxItemSelectedBackground}" />
+                <Setter Property="Foreground" Value="{DynamicResource ThemeForegroundBrush}" />
+            </Style>
+            <Style Selector="^:not(:focus) /template/ ContentPresenter#PART_ContentPresenter">
+                <Setter Property="Background" Value="{DynamicResource IconPackBrowserListBoxItemSelectedBackground}" />
+                <Setter Property="Foreground" Value="{DynamicResource ThemeForegroundBrush}" />
+            </Style>
+            <Style Selector="^ /template/ Border#PART_Overlay">
+                <Setter Property="IsVisible" Value="True" />
+                <Setter Property="IsHitTestVisible" Value="True" />
+            </Style>
+
+            <Style Selector="^:pointerover">
+                <Style Selector="^ /template/ ContentPresenter#PART_ContentPresenter">
+                    <Setter Property="Background" Value="{DynamicResource IconPackBrowserListBoxItemSelectedPointerOverBackground}" />
+                    <Setter Property="Foreground" Value="{DynamicResource ThemeForegroundBrush}" />
+                </Style>
+            </Style>
+
+            <Style Selector="^:pressed">
+                <Style Selector="^ /template/ ContentPresenter#PART_ContentPresenter">
+                    <Setter Property="Background" Value="{DynamicResource IconPackBrowserListBoxItemSelectedBackground}" />
+                    <Setter Property="Foreground" Value="{DynamicResource ThemeForegroundBrush}" />
+                </Style>
+            </Style>
+        </Style>
+    </ControlTheme>
+</ResourceDictionary>

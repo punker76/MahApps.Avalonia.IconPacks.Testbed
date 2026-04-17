@@ -2,6 +2,8 @@
 using Android.Content.PM;
 using Avalonia;
 using Avalonia.Android;
+using MahApps.IconPacksBrowser.Avalonia.Android.Services;
+using MahApps.IconPacksBrowser.Avalonia.Services;
 
 namespace MahApps.IconPacksBrowser.Avalonia.Android;
 
@@ -11,11 +13,6 @@ namespace MahApps.IconPacksBrowser.Avalonia.Android;
     Icon = "@drawable/icon",
     MainLauncher = true,
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.UiMode)]
-public class MainActivity : AvaloniaMainActivity<App>
+public class MainActivity : AvaloniaMainActivity
 {
-    protected override AppBuilder CustomizeAppBuilder(AppBuilder builder)
-    {
-        return base.CustomizeAppBuilder(builder)
-            .WithInterFont();
-    }
 }

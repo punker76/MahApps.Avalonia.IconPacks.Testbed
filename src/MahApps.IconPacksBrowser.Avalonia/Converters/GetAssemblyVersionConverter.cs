@@ -1,9 +1,7 @@
 using System;
-using System.Diagnostics;
 using System.Globalization;
-using System.Reflection;
 using Avalonia.Data.Converters;
-using IconPacks.Avalonia.Material;
+using MahApps.IconPacksBrowser.Avalonia.ViewModels;
 
 namespace MahApps.IconPacksBrowser.Avalonia.Converters;
 
@@ -13,12 +11,15 @@ public class GetAssemblyVersionConverter : IValueConverter
     
     public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
-        return value == null 
-            ? null 
-            : FileVersionInfo.GetVersionInfo(Assembly.GetAssembly(value.GetType())!.Location).FileVersion;
+        if (value is IconPackViewModel iconPack)
+        {
+            return iconPack.IconPacksVersion;
+        }
+        
+        return null;
     }
 
-    public object? ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
         throw new NotSupportedException();
     }

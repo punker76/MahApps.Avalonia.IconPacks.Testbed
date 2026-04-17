@@ -1,13 +1,21 @@
-﻿<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
     <PropertyGroup>
-        <TargetFramework>net9.0-browser</TargetFramework>
+        <TargetFramework>net10.0-browser</TargetFramework>
         <OutputType>Exe</OutputType>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
         <WasmAllowUndefinedSymbols>true</WasmAllowUndefinedSymbols>
+        <RunAOTCompilation>true</RunAOTCompilation>
+    </PropertyGroup>
+
+    <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+<!--        <WasmEnableThreads>true</WasmEnableThreads>-->
+        <WasmEnableAOT>true</WasmEnableAOT>
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="Avalonia.Browser" Version="$(AvaloniaVersion)"/>
+        <PackageReference Include="Avalonia.Browser" />
+        <PackageReference Include="Microsoft.DotNet.HotReload.WebAssembly.Browser" />
+        <PackageReference Include="SkiaSharp.NativeAssets.WebAssembly" />
     </ItemGroup>
 
     <ItemGroup>

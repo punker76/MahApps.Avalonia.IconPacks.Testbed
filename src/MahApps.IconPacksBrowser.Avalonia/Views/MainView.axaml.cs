@@ -1,8 +1,6 @@
-using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
-using FluentAvalonia.UI.Windowing;
-using MahApps.IconPacksBrowser.Avalonia.ViewModels;
 
 namespace MahApps.IconPacksBrowser.Avalonia.Views;
 
@@ -13,27 +11,35 @@ public partial class MainView : UserControl
         InitializeComponent();
     }
 
-    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
-    {
-        base.OnAttachedToVisualTree(e);
-
-        // If we are on desktop, we need to add some margin in order to render the WindowButtons correctly.
-        if (TopLevel.GetTopLevel(this) is AppWindow window)
-        {
-            WindowButtonsPlaceHolder.Width = window.TitleBar.RightInset;
-        }
-    }
-
     protected override void OnLoaded(RoutedEventArgs e)
     {
         base.OnLoaded(e);
+        
+        CollapsePaneIfWidthTooSmall();
+    }
 
-        // If we are on desktop, we need to add some margin in order to render the WindowButtons correctly.
-        if (TopLevel.GetTopLevel(this) is AppWindow window)
-        {
-            WindowButtonsPlaceHolder.Width = window.TitleBar.RightInset;
-        }
-
-        _ = (DataContext as MainViewModel)!.LoadIconPacksAsync();
+    protected override void OnSizeChanged(SizeChangedEventArgs e)
+    {
+        base.OnSizeChanged(e);
+        
+        NavigationView.DisplayMode = e.NewSize.Width < 800 
+            ? SplitViewDisplayMode.Overlay : SplitViewDisplayMode.Inline;
+        
+        CollapsePaneIfWidthTooSmall();
+    }
+    
+    private void CollapsePaneIfWidthTooSmall()
+    {
+        if (IsLoaded && this.Bounds.Width < 800)
+            NavigationView.IsPaneOpen = false;   
+    }
+    
+    
+    private void Navigation_OnPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        // Only collapse the pane if the left mouse button was pressed
+        if (e.InitialPressMouseButton != MouseButton.Left) 
+            return;
+        CollapsePaneIfWidthTooSmall();
     }
 }

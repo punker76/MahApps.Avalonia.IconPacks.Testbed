@@ -1,0 +1,94 @@
+<UserControl x:Class="MahApps.IconPacksBrowser.Avalonia.Views.SettingsView"
+             xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:MahApps.IconPacksBrowser.Avalonia.Controls"
+             xmlns:converters="clr-namespace:MahApps.IconPacksBrowser.Avalonia.Converters"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:helper="clr-namespace:MahApps.IconPacksBrowser.Avalonia.Helper"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:system="clr-namespace:System;assembly=System.Runtime"
+             xmlns:viewModels="clr-namespace:MahApps.IconPacksBrowser.Avalonia.ViewModels"
+             d:DesignHeight="450"
+             d:DesignWidth="800"
+             helper:DialogManager.Register="{Binding}"
+             x:DataType="viewModels:SettingsViewModel"
+             mc:Ignorable="d">
+    <UserControl.DataTemplates>
+        <DataTemplate DataType="Color">
+            <Grid x:Name="RootGrid">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0"
+                        Width="{Binding $self.Bounds.Height}"
+                        BorderThickness="1">
+                    <Rectangle RadiusX="5" RadiusY="5">
+                        <Rectangle.Fill>
+                            <SolidColorBrush Color="{Binding TargetNullValue=Transparent}" />
+                        </Rectangle.Fill>
+                    </Rectangle>
+                </Border>
+
+                <TextBlock Grid.Column="1"
+                           Margin="2,0,0,0"
+                           VerticalAlignment="Center"
+                           Text="{Binding Converter={converters:ColorToNameConverter}}" />
+            </Grid>
+        </DataTemplate>
+    </UserControl.DataTemplates>
+
+
+    <ScrollViewer Grid.IsSharedSizeScope="True" VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="20" Spacing="15">
+            <Expander Header="Design"
+                                 IsExpanded="True">
+                <StackPanel Spacing="5">
+                    <controls:HeaderedControl Header="App Color">
+                        <ComboBox HorizontalAlignment="Stretch"
+                                  CornerRadius="5"
+                                  ItemsSource="{Binding Source={x:Static converters:ColorToNameConverter.AccentColorNames}, Path=Keys}"
+                                  SelectedItem="{Binding Settings.AccentColor}" />
+                    </controls:HeaderedControl>
+                    <controls:HeaderedControl Header="Theme">
+                        <ComboBox HorizontalAlignment="Stretch" 
+                                  CornerRadius="5"
+                                  SelectedItem="{Binding Settings.AppTheme}">
+                            <system:String>Default</system:String>
+                            <system:String>Light</system:String>
+                            <system:String>Dark</system:String>
+                        </ComboBox>
+                    </controls:HeaderedControl>
+                </StackPanel>
+            </Expander>
+
+            <Expander Header="Export"
+                                 IsExpanded="True">
+
+                <StackPanel Spacing="5">
+                    <controls:HeaderedControl Header="Template Folder"
+                                              ToolTip.Tip="Open the folder to edit the templates."
+                                              IsVisible="{Binding Settings.ExportTemplatesDir, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                        <HyperlinkButton Command="{Binding LaunchUriCommand, Source={x:Static viewModels:MainViewModel.Instance}}"
+                                         CommandParameter="{Binding Settings.ExportTemplatesDir}"
+                                         Content="{Binding Settings.ExportTemplatesDir}" />
+                    </controls:HeaderedControl>
+                    <Button HorizontalAlignment="Stretch"
+                            Command="{Binding SelectTemplateFolderCommand}"
+                            CornerRadius="5"
+                            Content="Select a custom template folder" />
+                    <Button HorizontalAlignment="Stretch"
+                            Command="{Binding ClearTemplatesDirCommand}"
+                            CornerRadius="5"
+                            Content="Reset template folder to default" />
+                    <Button HorizontalAlignment="Stretch"
+                            CornerRadius="5"
+                            Command="{Binding CopyOriginalTemplatesCommand}"
+                            Content="Copy original templates to custom folder" />
+                </StackPanel>
+            </Expander>
+
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

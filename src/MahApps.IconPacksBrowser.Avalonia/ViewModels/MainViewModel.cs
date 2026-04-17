@@ -1,13 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.Linq;
+using System.Reactive.Linq;
 using System.Reflection;
-using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using DynamicData;
+using DynamicData.Binding;
 using IconPacks.Avalonia.BootstrapIcons;
 using IconPacks.Avalonia.BoxIcons;
 using IconPacks.Avalonia.BoxIcons2;
@@ -51,58 +52,70 @@ using IconPacks.Avalonia.VaadinIcons;
 using IconPacks.Avalonia.WeatherIcons;
 using IconPacks.Avalonia.Zondicons;
 using MahApps.IconPacksBrowser.Avalonia.Helper;
-using ObservableCollections;
-using R3;
+using System.Reactive.Concurrency;
+using System.Threading;
+using AsyncAwaitBestPractices;
+using MahApps.IconPacksBrowser.Avalonia.Properties;
 
 namespace MahApps.IconPacksBrowser.Avalonia.ViewModels;
 
 public partial class MainViewModel : ViewModelBase
 {
-    private const int PAGE_SIZE = 100;
-    private const int FIRST_PAGE = 1;
-
     public static MainViewModel Instance { get; } = new();
 
     public MainViewModel()
     {
-        this.AppVersion = FileVersionInfo.GetVersionInfo(Assembly.GetExecutingAssembly().Location).FileVersion!;
+        IScheduler uiScheduler =
+            // Capture the current SynchronizationContext to route Rx back to the UI thread without ReactiveUI.
+            SynchronizationContext.Current != null
+            ? new SynchronizationContextScheduler(SynchronizationContext.Current)
+            : CurrentThreadScheduler.Instance;
 
-        // for ui synchronization safety of viewmodel
-        _SelectedIconPackNavigationItem = AvailableIconPacks[0];
+        SelectedNavigationItem = Navigationitems[0];
 
-        var view = _iconsCache.CreateView(x => x);
+        // Throttle text filter to avoid filtering on every keystroke
+        var filterByText = this.ObserveValue(nameof(FilterText), () => FilterText)
+            .Throttle(TimeSpan.FromMilliseconds(300))
+            .DistinctUntilChanged()
+            .Select(FilterIconsByStringPredicate);
 
-        var filter = new IconFilter(this);
-        // view.AttachFilter(filter);
+        // Icon pack filter doesn't need throttling (changes infrequently)
+        var filterByIconPack = this.ObserveValue(nameof(SelectedNavigationItem), () => SelectedNavigationItem)
+            .DistinctUntilChanged()
+            .Select(FilterIconsByTypePredicate);
 
-        this.ObservePropertyChanged(x => x.FilterText)
-            .Debounce(TimeSpan.FromMilliseconds(500))
-            .ObserveOn(SynchronizationContext.Current)
-            .Subscribe(_ => view.AttachFilter(filter));
+        // Combine both filters into a single observable for better performance
+        var combinedFilter = filterByIconPack.CombineLatest(filterByText,
+                (packFilter, textFilter) => new Func<IIconViewModel, bool>(icon =>
+                    packFilter(icon) && textFilter(icon)))
+            .StartWith(_ => false);
 
-        this.ObservePropertyChanged(x => x.SelectedIconPack)
-            .ObserveOn(SynchronizationContext.Current)
-            .Subscribe(_ => view.AttachFilter(filter));
+        _iconsCache.Connect()
+            .Filter(combinedFilter)
+            .ObserveOn(uiScheduler)
+            .SortAndBind(out _visibleIcons,
+                SortExpressionComparer<IIconViewModel>.Ascending(e => e.Identifier))
+            .DisposeMany()
+            .Subscribe();
 
-        VisibleIcons = view.ToNotifyCollectionChanged(SynchronizationContextCollectionEventDispatcher.Current);
-        // var filterByText = this.WhenAnyValue(x => x.FilterText, x => x.SelectedIconPack)
-        //     .Throttle(TimeSpan.FromMilliseconds(350), RxApp.MainThreadScheduler)
-        //     .Select(IconFilter);
-        //
-        // _iconsCache.Connect()
-        //     .Filter(filterByText)
-        //     .Sort(SortExpressionComparer<IIconViewModel>.Ascending(e => e.IconPackName).ThenByAscending(e => e.Name))
-        //     .ObserveOn(RxApp.MainThreadScheduler)
-        //     .Bind(out _visibleIcons)
-        //     .Subscribe();
+        LoadIconPacksAsync().SafeFireAndForget();
 
-        //LoadIconPacksAsync().SafeFireAndForget();
+        AppVersion = Assembly.GetExecutingAssembly().GetAssemblyVersionSafe();
     }
 
-    [ObservableProperty] int _TotalItems;
+    [ObservableProperty] public partial int TotalItems { get; set; }
+
+    [ObservableProperty] public partial bool IsLoading { get; private set; }
+    
 
     public async Task LoadIconPacksAsync()
     {
+        if (IsLoading)
+        {
+            return;
+        }
+
+        IsLoading = true;
         var availableIconPacks = new List<(Type EnumType, Type IconPackType)>(
             [
                 (typeof(PackIconBootstrapIconsKind), typeof(PackIconBootstrapIcons)),
@@ -150,62 +163,200 @@ public partial class MainViewModel : ViewModelBase
             ])
             .Select(tuple =>
             {
-                var iconPack = new IconPackViewModel(this, tuple.EnumType, tuple.IconPackType);
-                AvailableIconPacks.Add(new IconPackNavigationItemViewModel(iconPack));
+                var iconPack = new IconPackViewModel(tuple.EnumType, tuple.IconPackType);
+                AvailableIconPacks.Add(iconPack);
+                Navigationitems.Add(new IconPackNavigationItemViewModel(iconPack));
                 return iconPack;
             });
 
-
         var loadIconsTasks = availableIconPacks.Select(ip => ip.LoadIconsAsync(ip.EnumType, ip.PackType));
-        _iconsCache.AddRange((await Task.WhenAll(loadIconsTasks)).SelectMany(x => x));
 
-        //Dispatcher.UIThread.Post(() => TotalItems = _iconsCache.Count);
+        var itemsToAdd = (await Task.WhenAll(loadIconsTasks))
+            .SelectMany(x => x);
+
+        _iconsCache.Edit(cache => cache.AddOrUpdate(itemsToAdd));
+
         TotalItems = _iconsCache.Count;
-        SelectedIcon = SelectedIconPack?.Icons.FirstOrDefault() ?? _iconsCache.FirstOrDefault();
-    }
+        SelectedIcon = SelectedIconPack?.Icons.FirstOrDefault() ?? _iconsCache.Items.FirstOrDefault();
 
+        IsLoading = false;
+        
+        UpdateFavorites(Settings.Default.FavoriteIconPacks);
+    }
+    
+    /// <summary>
+    /// Gets a list of available icon packs
+    /// </summary>
+    public ObservableCollection<IconPackViewModel> AvailableIconPacks { get; } = new();
+
+    /// <summary>
+    /// Gets a list of favorite icon packs
+    /// </summary>
+    [ObservableProperty]
+    public partial IList<IconPackViewModel> FavoriteIconPacks { get; set; } = [];
+
+    bool _isUpdatingFavorites;
+    
+    internal void UpdateFavorites(IList<string>? favoriteNames = null)
+    {
+        // We have a list with favorite names, so we need to update the favorites collection.
+        // This can be passed from Settings during loading, for example
+        if (favoriteNames is not null)
+        {
+            _isUpdatingFavorites = true;
+            
+            foreach (var pack in AvailableIconPacks)
+            {
+                pack.IsFavorite = favoriteNames.Contains(pack.EnumType.Name);
+            }
+            _isUpdatingFavorites = false;
+        }
+        
+        // Update the collection
+        FavoriteIconPacks = AvailableIconPacks.Where(x => x.IsFavorite).ToArray();
+
+        // Save the favorite names to the settings, if it was not passed as a parameter and 
+        // if we are not updating favorites from settings
+        if (favoriteNames is null && !_isUpdatingFavorites)
+        {
+            Settings.Default.FavoriteIconPacks = FavoriteIconPacks
+                     .Select(x => x.EnumType.Name).ToArray();
+        }
+    }
+    
     /// <summary>
     /// Gets the navigation view items for all icon packs
     /// </summary>
-    public ObservableCollection<NavigationItemViewModelBase> AvailableIconPacks { get; } =
+    public ObservableCollection<NavigationItemViewModelBase> Navigationitems { get; } =
     [
+        new WelcomeNavigationItem(),
+        new SeparatorNavigationItemViewModel(),
+        
         new AllIconPacksNavigationItemViewModel(),
         new SeparatorNavigationItemViewModel()
     ];
+    
+    /// <summary>
+    /// Gets a list of option items such as settings and about
+    /// </summary>
+    public List<NavigationItemViewModelBase> OptionNavigationItems { get; } =
+    [
+        new AboutNavigationItem(),
+        new SettingsNavigationItem()
+    ];
 
-    private readonly ObservableList<IIconViewModel> _iconsCache = new();
+    private readonly SourceCache<IIconViewModel, string> _iconsCache = new(x => x.Identifier);
 
-    public NotifyCollectionChangedSynchronizedViewList<IIconViewModel> VisibleIcons { get; set; }
+    private readonly ReadOnlyObservableCollection<IIconViewModel> _visibleIcons;
 
-    [ObservableProperty] [NotifyPropertyChangedFor(nameof(SelectedIconPack))]
-    private NavigationItemViewModelBase _SelectedIconPackNavigationItem;
-
-    public IconPackViewModel? SelectedIconPack => SelectedIconPackNavigationItem.Tag as IconPackViewModel;
-
-    [ObservableProperty] [NotifyCanExecuteChangedFor(nameof(SaveAsSvgCommand))] [NotifyCanExecuteChangedFor(nameof(SaveAsPngCommand))]
-    private IIconViewModel? _SelectedIcon;
+    /// <summary>
+    /// Gets a list of visible items
+    /// </summary>
+    public ReadOnlyObservableCollection<IIconViewModel> VisibleIcons => _visibleIcons;
 
 
-    [ObservableProperty] string? _FilterText;
+    /// <summary>
+    /// Gets the selected IconPack-NavigationItem
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SelectedIconPack))]
+    private NavigationItemViewModelBase _selectedNavigationItem;
+
+    partial void OnSelectedNavigationItemChanged(NavigationItemViewModelBase? oldValue, NavigationItemViewModelBase newValue)
+    {
+        if (newValue is null && !IsLoading)
+        {
+            if (oldValue is not null)
+            {
+                _selectedNavigationItem = oldValue;
+            }
+        }
+    }
+    
+    
+    [RelayCommand]
+    private void NavigateToIconPack(IconPackViewModel iconPack)
+    {
+        SelectedNavigationItem = Navigationitems.First(x => x.Tag == iconPack);
+    }
+
+    /// <summary>
+    /// Gets the selected IconPack
+    /// </summary>
+    public IconPackViewModel? SelectedIconPack => SelectedNavigationItem.Tag as IconPackViewModel;
+
+    /// <summary>
+    /// Gets or sets the selected icon
+    /// </summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SaveAsSvgCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SaveAsBitmapCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SaveAsWpfCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SaveAsAvaloniaCommand))]
+    public partial IIconViewModel? SelectedIcon { get; set; }
+
+    /// <summary>
+    /// Gets or sets the filter text
+    /// </summary>
+    [ObservableProperty]
+    public partial string? FilterText { get; set; }
+
+    partial void OnFilterTextChanged(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            _filterItems = null;
+        }
+        else
+        {
+            var outer = value.Split(['+', ',', ';', '&'], StringSplitOptions.RemoveEmptyEntries);
+            string[][] inner =
+                outer.Select(x => x.Split(['|'], StringSplitOptions.RemoveEmptyEntries)
+                        .Select(y => y.Trim().ToLowerInvariant())
+                        .ToArray())
+                    .ToArray();
+
+            _filterItems = inner;
+        }
+
+        foreach (var iconPack in AvailableIconPacks)
+        {
+            iconPack.FilterStringYieldsIcons = _filterItems is null || iconPack.Icons.Any(icon => FilterIconsByStringPredicate(value)(icon));
+        }
+    }
+
+    private string[][]? _filterItems;
 
     /// <summary>
     /// Gets the App version of this Application
     /// </summary>
-    public string AppVersion { get; }
+    [ObservableProperty]
+    public partial string? AppVersion { get; private set; }
 
 
-    private class IconFilter(MainViewModel viewModel) : ISynchronizedViewFilter<IIconViewModel, IIconViewModel>
+    private Func<IIconViewModel, bool> FilterIconsByStringPredicate(string? filterText) => icon =>
     {
-        public bool IsMatch(IIconViewModel icon, IIconViewModel transformedIcon)
-        {
-            return
-                // Filter for IconPackType
-                (viewModel.SelectedIconPackNavigationItem is AllIconPacksNavigationItemViewModel
-                 || icon.IconPackType == (viewModel.SelectedIconPackNavigationItem as IconPackNavigationItemViewModel)?.IconPack.PackType)
-                // Filter for IconName
-                && (string.IsNullOrWhiteSpace(viewModel.FilterText) || icon.Name.Contains(viewModel.FilterText.Trim(), StringComparison.OrdinalIgnoreCase));
-        }
+        // we have no filter text, so this icon should be visible
+        if (_filterItems is null)
+            return true;
+
+        // All outer groups must match (AND logic)
+        return _filterItems.All(outerGroup =>
+            // At least one term in the group must match (OR logic)
+            outerGroup.Any(searchStr =>
+                icon.FilterString.Contains(searchStr)));
     };
+
+    private Func<IIconViewModel, bool> FilterIconsByTypePredicate(NavigationItemViewModelBase? navigationItem) => icon =>
+    {
+        return navigationItem switch
+        {
+            AllIconPacksNavigationItemViewModel => true,
+            IconPackNavigationItemViewModel iconPackNavItem => icon.IconPackType == iconPackNavItem.IconPack.PackType,
+            _ => false
+        };
+    };
+
 
     private async Task DoCopyTextToClipboard(string? text)
     {
@@ -218,9 +369,9 @@ public partial class MainViewModel : ViewModelBase
     bool CanExport => SelectedIcon != null;
 
     [RelayCommand]
-    private async Task FollowUriAsync(string? text)
+    private async Task LaunchUriAsync(string? uri)
     {
-        await this.OpenUriAsync(text);
+        await this.OpenUriAsync(uri);
     }
 
     [RelayCommand]
@@ -260,8 +411,20 @@ public partial class MainViewModel : ViewModelBase
     }
 
     [RelayCommand(CanExecute = nameof(CanExport))]
-    private async Task SaveAsPngAsync(IIconViewModel icon)
+    private async Task SaveAsBitmapAsync(IIconViewModel icon)
     {
-        await ExportHelper.SaveAsPngAsync(icon);
+        await ExportHelper.SaveAsBitmapAsync(icon);
+    }
+
+    [RelayCommand(CanExecute = nameof(CanExport))]
+    private async Task SaveAsWpfAsync(IIconViewModel icon)
+    {
+        await ExportHelper.SaveAsWpfXamlAsync(icon);
+    }
+
+    [RelayCommand(CanExecute = nameof(CanExport))]
+    private async Task SaveAsAvaloniaAsync(IIconViewModel icon)
+    {
+        await ExportHelper.SaveAsAvaloniaXamlAsync(icon);
     }
 }
